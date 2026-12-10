@@ -314,4 +314,73 @@ void Device::install(const QStringList &files, const std::function<void(const Pr
     for (int index = 0; index < files.size(); index++) progress({index, Progress::Done, 100});
 }
 
+// dynamicProperties.cgi replies with <DynamicProperties><DeviceSoftware>
+//   <Application><Name/><Type/><PackageId/><PackageVersion/>...</Application>...
+// (same XML Sachesi parses in InstallNet::restoreReply)
+QVector<InstalledApp> Device::listApps()
+{
+    const QByteArray xml = post(QStringLiteral("dynamicProperties.cgi"),
+                                {{QStringLiteral("Get Dynamic Properties"), QStringLiteral("Get Dynamic Properties")}});
+    QVector<InstalledApp> apps;
+    const QString s = QString::fromUtf8(xml);
+    QRegularExpression appRe(QStringLiteral("<Application>(.*?)</Application>"),
+                          QRegularExpression::DotMatchesEverythingOption);
+    QRegularExpression tagRe(QStringLiteral("<([A-Za-z]+)>([^<]*)</\\1>"));
+    auto it = appRe.globalMatch(s);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        InstalledApp app;
+        const QString body = m.captured(1);
+        auto t = tagRe.globalMatch(body);
+        while (t.hasNext()) {
+            const auto tm = t.next();
+            const QString key = tm.captured(1), value = tm.captured(2);
+            if (key == QLatin1String("Name")) app.name = value;
+            else if (key == QLatin1String("PackageId")) app.packageId = value;
+            else if (key == QLatin1String("PackageVersion")) app.version = value;
+            else if (key == QLatin1String("Type")) app.type = value;
+        }
+        // Sachesi keeps entries with a Type; Type-less ones go to its remove list
+        if (!app.type.isEmpty()) apps.append(app);
+    }
+    return apps;
+}
+
+// Port of Sachesi InstallNet::uninstall + the DeleteRequest/DeleteProgress state
+// machine in restoreReply: open an empty "mode=app&size=0" update transaction, then
+// answer the phone's DeleteRequest/DeleteProgress elements with type=bar&packageid=
+// until status=success. The phone, not the client, drives deletion.
+void Device::uninstall(const QStringList &packageIds, const std::function<void(int, int)> &progress)
+{
+    if (packageIds.isEmpty()) return;
+    QByteArray xml = post(QStringLiteral("update.cgi"),
+                          {{QStringLiteral("mode"), QStringLiteral("app")}, {QStringLiteral("size"), QStringLiteral("0")}});
+    int pos = 0;
+    // Sachesi re-posts the same packageid on DeleteRequest and advances on
+    // DeleteProgress; bound the loop defensively so a confused phone can't spin.
+    const int maxRounds = packageIds.size() * 4 + 8;
+    for (int round = 0; round < maxRounds; round++) {
+        QList<QPair<QString, QString>> form;
+        if (has(xml, QStringLiteral("DeleteProgress"))) {
+            pos++;
+            progress(qMin(pos, packageIds.size()), packageIds.size());
+            form << QPair<QString, QString>{QStringLiteral("type"), QStringLiteral("bar")};
+            if (pos >= packageIds.size())
+                form << QPair<QString, QString>{QStringLiteral("status"), QStringLiteral("success")};
+            else
+                form << QPair<QString, QString>{QStringLiteral("packageid"), packageIds[pos]};
+        } else if (has(xml, QStringLiteral("UpdateStart")) || has(xml, QStringLiteral("DeleteRequest"))) {
+            form << QPair<QString, QString>{QStringLiteral("type"), QStringLiteral("bar")};
+            form << QPair<QString, QString>{QStringLiteral("packageid"), packageIds[qMin(pos, packageIds.size() - 1)]};
+        } else if (pos >= packageIds.size()) {
+            return; // transaction closed after the final status=success
+        } else {
+            throw Error{QStringLiteral("Unexpected phone reply during uninstall: ") +
+                        QString::fromUtf8(xml).replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" ")).left(300)};
+        }
+        if (round == maxRounds - 1) throw Error{QStringLiteral("Uninstall did not converge")};
+        xml = post(QStringLiteral("update.cgi"), form);
+    }
+}
+
 } // namespace bb

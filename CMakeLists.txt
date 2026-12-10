@@ -30,6 +30,12 @@ qt_add_executable(bbinstaller WIN32 MACOSX_BUNDLE
     src/mainwindow.cpp
     src/mainwindow.h
 )
+
+# Headless CLI over the same bbcore protocol (detect/list/install/uninstall)
+qt_add_executable(bbinstaller-cli
+    src/cli.cpp
+)
+target_link_libraries(bbinstaller-cli PRIVATE bbcore Qt6::Network)
 target_compile_definitions(bbinstaller PRIVATE BBINSTALLER_VERSION="${PROJECT_VERSION}")
 target_link_libraries(bbinstaller PRIVATE bbcore Qt6::Widgets)
 if(BBINSTALLER_FUSION)

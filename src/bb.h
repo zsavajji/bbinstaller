@@ -8,6 +8,7 @@
 #include <QNetworkAccessManager>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <functional>
 #include <optional>
 
@@ -36,6 +37,10 @@ struct Progress {
     int percent;
 };
 
+struct InstalledApp {
+    QString name, packageId, version, type;
+};
+
 QByteArray hashPass(const QString &password, const QByteArray &challenge, const QByteArray &salt, int iterations);
 BarInfo barInfo(const QString &file);
 QStringList candidateIps();
@@ -49,6 +54,11 @@ public:
 
     void login(const QString &password);
     void install(const QStringList &files, const std::function<void(const Progress &)> &progress);
+    QVector<InstalledApp> listApps();
+    // Port of Sachesi InstallNet::uninstall (update.cgi mode=app&size=0, then
+    // type=bar&packageid=... per DeleteRequest/DeleteProgress, ending status=success).
+    // progress(done, total) reports completed deletions; throws bb::Error on refusal.
+    void uninstall(const QStringList &packageIds, const std::function<void(int, int)> &progress);
 
 protected:
     // Virtual so the tests can stand in for the phone
